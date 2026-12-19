@@ -1,0 +1,25 @@
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Logs & OS junk
+*.log
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Virtual environments
+.venv/
+venv/
+
+# Local-only third-party / generated assets (NOT distributed in Git to avoid copyright infringement)
+assets/
+sprite_map.json
+*.glb
+*.skn
+*.obj
+*.bnk
+*.wpk
+*.wem
+*.wad.client
