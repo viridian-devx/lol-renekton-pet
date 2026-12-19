@@ -7,6 +7,10 @@ import json
 import math
 import os
 import random
+import shutil
+import subprocess
+import sys
+import threading
 import time
 from collections import deque
 from pathlib import Path
@@ -47,6 +51,7 @@ from PyQt6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QMenu,
+    QMessageBox,
     QPushButton,
     QSlider,
     QSystemTrayIcon,
@@ -336,6 +341,7 @@ class RenektonPetWindow(QWidget):
 
         self.audio = RenektonAudio(self)
         self.icon_provider = QFileIconProvider()
+        self._busy_task = False
 
         # 状态机
         self.state = "idle"  # idle|walk|q_spin|w_attack|e_dash|r_ult|emote|sleep|drag
@@ -1294,6 +1300,13 @@ class RenektonPetWindow(QWidget):
         menu.addSeparator()
         menu.addAction(self.icons.get("skill_p", QIcon()), "一键拉满红怒 (100)", lambda: self.add_fury(100.0))
 
+        asset_menu = menu.addMenu("📦 资源与导入")
+        asset_menu.addAction("导入自定义 .glb 模型并烘焙...", self._import_glb_model)
+        asset_menu.addAction("生成离线音效 / 默认语音", self._gen_default_audio)
+        asset_menu.addAction("切换为原创程序化鳄鱼造型", self._switch_procedural_art)
+        asset_menu.addSeparator()
+        asset_menu.addAction("打开本地资源目录 (assets/)", self._open_assets_dir)
+
         size_menu = menu.addMenu("📏 桌宠大小")
         sg = QActionGroup(size_menu)
         for label, px in (("小 (135px)", 135), ("中 (175px)", 175), ("大 (220px)", 220)):
@@ -1337,6 +1350,92 @@ class RenektonPetWindow(QWidget):
     def _set_pet_size(self, px: int) -> None:
         self.pet_size = px
         self._apply_window_size()
+
+    def _open_assets_dir(self) -> None:
+        d = BASE_DIR / "assets"
+        d.mkdir(parents=True, exist_ok=True)
+        os.startfile(str(d))
+
+    def _reload_anims_safe(self) -> None:
+        self.anims.clear()
+        self._load_anims()
+        self.state = "idle"
+        self.cur_anim = "idle1"
+        self.state_timer = 0.0
+        self.update()
+
+    def _import_glb_model(self) -> None:
+        if self._busy_task:
+            QMessageBox.information(self, "请稍候", "正在后台处理资源任务，请稍后再试。")
+            return
+        fp, _ = QFileDialog.getOpenFileName(self, "选择 glTF 2.0 骨骼动画模型 (.glb)", "", "GLB Model (*.glb)")
+        if not fp:
+            return
+        self._busy_task = True
+        self.bubble_text = "正在本地烘焙 3D 动画，请稍候（约 1 分钟）……"
+        self.bubble_duration = 12.0
+        self.bubble_timer = 12.0
+
+        def worker() -> None:
+            ok, msg = True, ""
+            try:
+                dst = BASE_DIR / "assets" / "official" / "renekton.glb"
+                dst.parent.mkdir(parents=True, exist_ok=True)
+                if Path(fp).resolve() != dst.resolve():
+                    shutil.copy2(fp, dst)
+                res = subprocess.run([sys.executable, str(BASE_DIR / "bake_glb_animations.py")], capture_output=True, text=True)
+                if res.returncode != 0:
+                    ok, msg = False, (res.stderr or res.stdout or "烘焙失败")[-400:]
+            except Exception as exc:
+                ok, msg = False, str(exc)
+
+            def done() -> None:
+                self._busy_task = False
+                if ok:
+                    self._reload_anims_safe()
+                    self.bubble_text = "动画模型导入并烘焙完成！"
+                    self.bubble_duration = 3.5
+                    self.bubble_timer = 3.5
+                else:
+                    QMessageBox.warning(self, "导入失败", msg)
+
+            QTimer.singleShot(0, self, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _gen_default_audio(self) -> None:
+        if self._busy_task:
+            return
+        self._busy_task = True
+        self.bubble_text = "正在生成离线音效与默认语音……"
+        self.bubble_duration = 8.0
+        self.bubble_timer = 8.0
+
+        def worker() -> None:
+            try:
+                import setup_assets
+                setup_assets.ensure_audio(with_tts=True)
+            except Exception:
+                pass
+
+            def done() -> None:
+                self._busy_task = False
+                self.audio = RenektonAudio(self)
+                self.bubble_text = "音效与默认语音已就绪！"
+                self.bubble_duration = 3.0
+                self.bubble_timer = 3.0
+
+            QTimer.singleShot(0, self, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _switch_procedural_art(self) -> None:
+        import generate_placeholder_pet
+        generate_placeholder_pet.generate_all()
+        self._reload_anims_safe()
+        self.bubble_text = "已切换为原创沙漠鳄鱼造型！"
+        self.bubble_duration = 3.0
+        self.bubble_timer = 3.0
 
     def _toggle_on_top(self, checked: bool) -> None:
         self.always_on_top = checked

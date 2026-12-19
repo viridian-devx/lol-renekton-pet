@@ -42,6 +42,10 @@ def main() -> int:
     app.setApplicationName("荒漠屠夫 · 雷克顿桌宠")
 
     try:
+        # 首次直接运行若缺少本地动画清单，自动生成开箱即用的原创动画与音效
+        if not (BASE_DIR / "assets" / "anims" / "manifest.json").exists():
+            import setup_assets
+            setup_assets.ensure_minimum_assets(with_tts=False)
         pet = RenektonPetWindow(initial_scale=175)
     except Exception as exc:
         QMessageBox.critical(None, "雷克顿桌宠启动失败", str(exc))
