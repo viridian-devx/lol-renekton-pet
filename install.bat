@@ -2,7 +2,7 @@
 chcp 65001 >nul
 cd /d "%~dp0"
 echo ====================================================
-echo   荒漠屠夫 · 雷克顿桌面宠物 - 安装与启动向导
+echo   荒漠屠夫 · 雷克顿桌面宠物 - 一键安装与启动
 echo ====================================================
 echo.
 
@@ -22,10 +22,14 @@ if errorlevel 1 (
 )
 
 echo.
-echo [2/2] 正在安装本地语音提取与可选 TTS 依赖 (zstandard, xxhash, edge-tts)...
-python -m pip install zstandard xxhash edge-tts --quiet >nul 2>nul
+echo [2/2] 正在准备桌面快捷方式并启动...
+set /p MKSHORT="是否创建桌面快捷方式？(Y/n): "
+if /i not "%MKSHORT%"=="n" (
+    python -c "import setup_assets; setup_assets.create_desktop_shortcut()"
+)
 
 echo.
-echo 正在打开向导 / 启动桌宠...
+echo 正在启动雷克顿桌宠...
 start "" wscript.exe "%~dp0start_silent.vbs"
-timeout /t 2 >nul
+echo 启动完成！右键点击雷克顿可打开技能、音量、大小与文件摧毁设置菜单。
+timeout /t 3 >nul

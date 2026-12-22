@@ -13,13 +13,7 @@ desktop.ini
 .venv/
 venv/
 
-# Local-only third-party / generated assets (NOT distributed in Git to avoid copyright infringement)
-assets/
+# Local-only / temporary / superseded files
 sprite_map.json
-*.glb
-*.skn
-*.obj
-*.bnk
-*.wpk
-*.wem
-*.wad.client
+assets/.tools/
+assets/sprites/

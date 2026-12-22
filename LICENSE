@@ -1,6 +1,6 @@
 MIT License
 
-Copyright (c) 2026 Eric-gui-1
+Copyright (c) 2026 viridian-devx
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -22,9 +22,10 @@ SOFTWARE.
 
 ---
 
-Third-Party Notice:
-This license applies ONLY to the original source code in this repository.
-It does NOT cover any third-party game trademarks, characters, 3D models,
-textures, icons, sound effects, or voice recordings (e.g., League of Legends
-/ Renekton, which are the property of Riot Games, Inc. and its licensors).
-No copyrighted third-party game assets are distributed in this repository.
+Third-Party Assets Notice:
+The MIT License above applies ONLY to the original source code in this
+repository. League of Legends / Renekton trademarks, 3D models, textures,
+splash art, icons, sound effects, and voice recordings belong to Riot Games,
+Inc. and its licensors, and are included solely for non-commercial fan use.
+If you are a rights holder and wish to have any asset removed, please open
+an issue or contact the repository maintainer.

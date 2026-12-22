@@ -1,0 +1,96 @@
+{
+  "frame_size": 360,
+  "foot_y": 264,
+  "anims": {
+    "idle1": {
+      "file": "idle1.png",
+      "frames": 18,
+      "duration": 3.1667,
+      "loop": true
+    },
+    "idle2": {
+      "file": "idle2.png",
+      "frames": 14,
+      "duration": 2.5,
+      "loop": true
+    },
+    "run": {
+      "file": "run.png",
+      "frames": 12,
+      "duration": 0.8,
+      "loop": true
+    },
+    "attack1": {
+      "file": "attack1.png",
+      "frames": 12,
+      "duration": 1.1,
+      "loop": false
+    },
+    "spell1_q": {
+      "file": "spell1_q.png",
+      "frames": 14,
+      "duration": 0.8667,
+      "loop": false
+    },
+    "spell2_w": {
+      "file": "spell2_w.png",
+      "frames": 18,
+      "duration": 1.1,
+      "loop": false
+    },
+    "spell2b_w_emp": {
+      "file": "spell2b_w_emp.png",
+      "frames": 22,
+      "duration": 1.3667,
+      "loop": false
+    },
+    "spell3_e": {
+      "file": "spell3_e.png",
+      "frames": 12,
+      "duration": 0.7667,
+      "loop": false
+    },
+    "spell4_r": {
+      "file": "spell4_r.png",
+      "frames": 16,
+      "duration": 1.0,
+      "loop": false
+    },
+    "taunt": {
+      "file": "taunt.png",
+      "frames": 18,
+      "duration": 7.3333,
+      "loop": false
+    },
+    "laugh": {
+      "file": "laugh.png",
+      "frames": 14,
+      "duration": 4.1333,
+      "loop": false
+    },
+    "dance": {
+      "file": "dance.png",
+      "frames": 20,
+      "duration": 8.0,
+      "loop": true
+    },
+    "joke": {
+      "file": "joke.png",
+      "frames": 16,
+      "duration": 5.3333,
+      "loop": false
+    },
+    "death_pose": {
+      "file": "death_pose.png",
+      "frames": 1,
+      "duration": 3.0667,
+      "loop": false
+    },
+    "drag_pose": {
+      "file": "drag_pose.png",
+      "frames": 1,
+      "duration": 1.0,
+      "loop": false
+    }
+  }
+}
