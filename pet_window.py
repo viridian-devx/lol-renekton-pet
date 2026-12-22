@@ -1301,9 +1301,9 @@ class RenektonPetWindow(QWidget):
         menu.addAction(self.icons.get("skill_p", QIcon()), "一键拉满红怒 (100)", lambda: self.add_fury(100.0))
 
         asset_menu = menu.addMenu("📦 资源与导入")
+        asset_menu.addAction("打开本地资源安装向导...", self._open_setup_wizard)
         asset_menu.addAction("导入自定义 .glb 模型并烘焙...", self._import_glb_model)
         asset_menu.addAction("生成离线音效 / 默认语音", self._gen_default_audio)
-        asset_menu.addAction("切换为原创程序化鳄鱼造型", self._switch_procedural_art)
         asset_menu.addSeparator()
         asset_menu.addAction("打开本地资源目录 (assets/)", self._open_assets_dir)
 
@@ -1414,7 +1414,7 @@ class RenektonPetWindow(QWidget):
         def worker() -> None:
             try:
                 import setup_assets
-                setup_assets.ensure_audio(with_tts=True)
+                setup_assets.ensure_audio_fallback(with_tts=True)
             except Exception:
                 pass
 
@@ -1429,13 +1429,20 @@ class RenektonPetWindow(QWidget):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _switch_procedural_art(self) -> None:
-        import generate_placeholder_pet
-        generate_placeholder_pet.generate_all()
-        self._reload_anims_safe()
-        self.bubble_text = "已切换为原创沙漠鳄鱼造型！"
-        self.bubble_duration = 3.0
-        self.bubble_timer = 3.0
+    def _open_setup_wizard(self) -> None:
+        from setup_wizard import SetupWizardDialog
+        dlg = SetupWizardDialog(self)
+        dlg.exec()
+        import setup_assets
+        if setup_assets.has_real_anims():
+            self._reload_anims_safe()
+        self.audio = RenektonAudio(self)
+        for key in ("skill_p", "skill_q", "skill_w", "skill_e", "skill_r", "renekton_circle_0"):
+            ip = ICON_DIR / f"{key}.png"
+            if ip.exists():
+                self.icons[key] = QIcon(str(ip))
+        if "renekton_circle_0" in self.icons:
+            self.tray.setIcon(self.icons["renekton_circle_0"])
 
     def _toggle_on_top(self, checked: bool) -> None:
         self.always_on_top = checked

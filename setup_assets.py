@@ -1,32 +1,59 @@
 # -*- coding: utf-8 -*-
 """
-开箱即用资源初始化脚本：
-1. 若已有 assets/anims/manifest.json 则保留（除非传入 --force-procedural）。
-2. 若检测到 assets/official/renekton.glb 则自动调用 bake_glb_animations.py 烘焙官方动画。
-3. 否则自动调用 generate_placeholder_pet.py 生成 100% 原创沙漠鳄鱼战士动画（零版权依赖，开箱即用！）。
-4. 音频：若 assets/audio/ 为空，则自动生成程序化 WAV 音效，并尝试可选 edge-tts 离线语音。
+本地资源准备辅助模块（零第三方版权资产存储在仓库中，全部在用户本机按需准备）：
+- 自动扫描本机正版 LOL 客户端
+- 按需从 Riot 官方公开 DataDragon CDN 下载 Q/W/E/R/P 技能图标与头像并生成 renekton.ico
+- 检测/烘焙用户自行导出的 renekton.glb
+- 创建桌面快捷方式
 """
 
 from __future__ import annotations
 
-import argparse
+import json
 import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Callable
+
+from PIL import Image, ImageDraw
 
 BASE_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = BASE_DIR / "assets"
 ANIM_MANIFEST = ASSETS_DIR / "anims" / "manifest.json"
 GLB_PATH = ASSETS_DIR / "official" / "renekton.glb"
 AUDIO_DIR = ASSETS_DIR / "audio"
+ICON_DIR = ASSETS_DIR / "icons"
+
+MODELVIEWER_URL = "https://modelviewer.lol/model-viewer?id=58000"
+
+
+def has_real_anims() -> bool:
+    if not ANIM_MANIFEST.exists():
+        return False
+    try:
+        mf = json.loads(ANIM_MANIFEST.read_text(encoding="utf-8"))
+        return mf.get("source") != "procedural_original" and "idle1" in mf.get("anims", {})
+    except Exception:
+        return False
+
+
+def has_audio() -> bool:
+    if not AUDIO_DIR.exists():
+        return False
+    has_sfx = any(AUDIO_DIR.glob("sfx_*.wav"))
+    has_vo = any(AUDIO_DIR.glob("vo_*.wav")) or any(AUDIO_DIR.glob("vo_*.ogg")) or any(AUDIO_DIR.glob("vo_*.mp3"))
+    return has_sfx and has_vo
+
+
+def has_icons() -> bool:
+    return (ICON_DIR / "renekton_circle_0.png").exists() and (ICON_DIR / "skill_w.png").exists()
 
 
 def find_local_lol_dir() -> Path | None:
-    """扫描 Windows 常见路径检测本机是否安装了《英雄联盟》客户端。"""
     if os.name != "nt":
         return None
-    candidates = []
+    candidates: list[Path] = []
     for letter in "CDEFGH":
         root = Path(f"{letter}:\\")
         if not root.exists():
@@ -42,67 +69,116 @@ def find_local_lol_dir() -> Path | None:
         ):
             candidates.append(root / rel)
     for c in candidates:
-        wad_dir = c / "Game" / "DATA" / "FINAL" / "Champions"
-        if (wad_dir / "Renekton.wad.client").exists():
+        wad = c / "Game" / "DATA" / "FINAL" / "Champions" / "Renekton.wad.client"
+        if wad.exists():
             return c
     return None
 
 
-def ensure_audio(with_tts: bool = True) -> None:
-    AUDIO_DIR.mkdir(parents=True, exist_ok=True)
-    has_sfx = any(AUDIO_DIR.glob("sfx_*.wav"))
-    has_vo = any(AUDIO_DIR.glob("vo_*.wav")) or any(AUDIO_DIR.glob("vo_*.ogg")) or any(AUDIO_DIR.glob("vo_*.mp3"))
-    if has_sfx and has_vo:
-        return
+def download_official_icons(log: Callable[[str], None] = print) -> bool:
+    """从 Riot 官方 DataDragon 公开静态接口按需下载图标到本地 assets/icons/。"""
+    ICON_DIR.mkdir(parents=True, exist_ok=True)
+    log("正在从 Riot 官方 DataDragon 下载技能图标与头像...")
+    ps_script = (
+        f"$out = '{ICON_DIR}'; "
+        f"$v = (Invoke-RestMethod -Uri 'https://ddragon.leagueoflegends.com/api/versions.json' -TimeoutSec 15)[0]; "
+        f"$map = @{{ "
+        f"  'skill_p.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/passive/Renekton_Passive.png\"; "
+        f"  'skill_q.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/spell/RenektonCleave.png\"; "
+        f"  'skill_w.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/spell/RenektonPreExecute.png\"; "
+        f"  'skill_e.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/spell/RenektonSliceAndDice.png\"; "
+        f"  'skill_r.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/spell/RenektonReignOfTheTyrant.png\"; "
+        f"  'champ_sq.png' = \"https://ddragon.leagueoflegends.com/cdn/$v/img/champion/Renekton.png\" "
+        f"}}; "
+        f"foreach ($k in $map.Keys) {{ "
+        f"  Invoke-WebRequest -Uri $map[$k] -OutFile (Join-Path $out $k) -UseBasicParsing -TimeoutSec 20 "
+        f"}}"
+    )
+    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_script], capture_output=True, text=True)
+    if res.returncode != 0:
+        log(f"图标下载失败（可稍后重试，不影响运行）：{res.stderr.strip()[:160]}")
+        return False
 
-    # 首先确保纯离线 numpy 程序化 WAV 音效一定生成成功
+    sq_path = ICON_DIR / "champ_sq.png"
+    if sq_path.exists():
+        # 裁切为带金边的圆形头像与多尺寸 .ico
+        im = Image.open(sq_path).convert("RGBA").resize((128, 128), Image.Resampling.LANCZOS)
+        mask = Image.new("L", (128, 128), 0)
+        ImageDraw.Draw(mask).ellipse((4, 4, 124, 124), fill=255)
+        circle = Image.new("RGBA", (128, 128), (0, 0, 0, 0))
+        circle.paste(im, (0, 0), mask)
+        ImageDraw.Draw(circle).ellipse((3, 3, 124, 124), outline=(218, 174, 82, 255), width=4)
+        circle.save(ICON_DIR / "renekton_circle_0.png")
+        circle.save(
+            ICON_DIR / "renekton.ico",
+            format="ICO",
+            sizes=[(16, 16), (32, 32), (48, 48), (64, 64), (128, 128)],
+        )
+        sq_path.unlink(missing_ok=True)
+    log("官方技能图标与桌面图标已就绪！")
+    return True
+
+
+def create_desktop_shortcut(log: Callable[[str], None] = print) -> bool:
+    if os.name != "nt":
+        return False
+    ico = ICON_DIR / "renekton.ico"
+    ico_line = f"$sc.IconLocation = '{ico},0'; " if ico.exists() else ""
+    ps = (
+        f"$wsh = New-Object -ComObject WScript.Shell; "
+        f"$lnk = Join-Path ([Environment]::GetFolderPath('Desktop')) '荒漠屠夫·雷克顿桌宠.lnk'; "
+        f"$sc = $wsh.CreateShortcut($lnk); "
+        f"$sc.TargetPath = \"$env:SystemRoot\\System32\\wscript.exe\"; "
+        f"$sc.Arguments = '\"{BASE_DIR}\\start_silent.vbs\"'; "
+        f"$sc.WorkingDirectory = '{BASE_DIR}'; "
+        f"{ico_line}"
+        f"$sc.Description = '荒漠屠夫 · 雷克顿桌面宠物'; "
+        f"$sc.Save()"
+    )
+    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True, text=True)
+    if res.returncode == 0:
+        log("已在桌面创建快捷方式：荒漠屠夫·雷克顿桌宠.lnk")
+        return True
+    log(f"创建快捷方式失败：{res.stderr.strip()[:120]}")
+    return False
+
+
+def ensure_audio_fallback(with_tts: bool = True, log: Callable[[str], None] = print) -> None:
     import build_audio
-
-    if not has_sfx:
-        try:
-            build_audio.build_sfx()
-        except Exception as exc:
-            print(f"[WARN] 音效生成跳过: {exc}")
-
-    # 可选：若安装了 edge-tts 且允许联网，则生成离线合成中文语音
-    if with_tts and not has_vo:
+    log("正在生成离线程序化技能音效...")
+    build_audio.build_sfx()
+    if with_tts:
         try:
             import asyncio
             import edge_tts  # noqa: F401
+            log("正在生成可选 TTS 语音...")
             asyncio.run(build_audio.build_voices())
         except Exception as exc:
-            print(f"[INFO] 跳过在线 TTS 语音生成（不影响运行）: {exc}")
+            log(f"跳过在线 TTS 语音（不影响运行）：{exc}")
 
 
-def ensure_minimum_assets(with_tts: bool = True, force_procedural: bool = False) -> None:
-    if force_procedural or not ANIM_MANIFEST.exists():
-        if not force_procedural and GLB_PATH.exists():
-            print("[SETUP] 检测到 assets/official/renekton.glb，正在本地烘焙 3D 动画...")
-            subprocess.run([sys.executable, str(BASE_DIR / "bake_glb_animations.py")], check=True)
-        else:
-            print("[SETUP] 正在生成开箱即用的原创沙漠鳄鱼战士动画...")
-            import generate_placeholder_pet
-            generate_placeholder_pet.generate_all()
-
-    ensure_audio(with_tts=with_tts)
-
-
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Initialize desktop pet local assets")
-    ap.add_argument("--no-tts", action="store_true", help="跳过可选 edge-tts 语音生成")
-    ap.add_argument("--force-procedural", action="store_true", help="强制重建原创程序化动画")
-    ap.add_argument("--check-lol", action="store_true", help="检测本机是否安装英雄联盟客户端")
-    args = ap.parse_args()
-
-    ensure_minimum_assets(with_tts=not args.no_tts, force_procedural=args.force_procedural)
-    if args.check_lol:
-        found = find_local_lol_dir()
-        if found:
-            print(f"[TIP] 检测到本机客户端：{found}")
-            print("      如需原版中配与技能音效，可在桌宠右键菜单 ->「资源与导入」或运行 extract_local_audio.py 一键提取。")
-        else:
-            print("[INFO] 未检测到本机 LOL 客户端，当前已使用可开箱运行的原创资源。")
-
-
-if __name__ == "__main__":
-    main()
+def bake_glb(glb_path: Path, log: Callable[[str], None] = print) -> None:
+    import shutil
+    GLB_PATH.parent.mkdir(parents=True, exist_ok=True)
+    if glb_path.resolve() != GLB_PATH.resolve():
+        shutil.copy2(glb_path, GLB_PATH)
+    log(f"正在从 {GLB_PATH.name} 烘焙全部 15 套实机 3D 动画（约 45–60 秒）...")
+    proc = subprocess.Popen(
+        [sys.executable, "-u", str(BASE_DIR / "bake_glb_animations.py")],
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        s = line.strip()
+        if s:
+            log(s)
+    proc.wait()
+    if proc.returncode != 0:
+        raise RuntimeError(f"动画烘焙失败（退出码 {proc.returncode}）")
+    if not has_real_anims():
+        raise RuntimeError("烘焙完成但未生成有效的 manifest.json")
+    log("15 套实机 3D 动画全部烘焙完成！")

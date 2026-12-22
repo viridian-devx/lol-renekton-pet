@@ -1,25 +1,26 @@
 # -*- coding: utf-8 -*-
 """
-可选工具：从用户本机已安装的《英雄联盟》客户端中（严格只读）提取雷克顿语音与技能音效到本地 assets/audio/。
+从用户本机正版安装的《英雄联盟》客户端中（严格只读）提取雷克顿原皮语音与技能音效到 assets/audio/。
 
-本脚本不包含、也不分发任何游戏音频资产；所有提取仅在用户本机完成。
+本脚本不包含、也不分发任何游戏音频资产；所有提取均在用户本机完成。
 依赖：pip install zstandard xxhash numpy
-外部解码器：vgmstream-cli（https://github.com/vgmstream/vgmstream/releases）
-
-用法示例：
-  python extract_local_audio.py --lol-dir "D:\\WeGameApps\\英雄联盟" --vgmstream "C:\\tools\\vgmstream-cli.exe"
+外部解码器：vgmstream-cli（可自动从 GitHub 官方 Releases 下载到 assets/.tools/vgmstream/）
 """
 
 from __future__ import annotations
 
 import argparse
 import gzip
+import json
 import struct
 import subprocess
 import tempfile
+import urllib.request
 import wave
+import zipfile
 from collections import defaultdict
 from pathlib import Path
+from typing import Callable
 
 import numpy as np
 import xxhash
@@ -27,8 +28,9 @@ import zstandard
 
 BASE_DIR = Path(__file__).resolve().parent
 AUDIO_OUT = BASE_DIR / "assets" / "audio"
+TOOLS_DIR = BASE_DIR / "assets" / ".tools" / "vgmstream"
 
-# Wwise 官方事件名 -> (本地目标文件名, 取第几条)
+# Wwise 官方事件名 -> 本地目标文件名（顺序已与国服实机逐句校对）
 VO_MAP = {
     "Play_vo_Renekton_Attack2DGeneral": [
         "vo_atk_pieces.wav", "vo_atk_bathe.wav", "vo_atk_jaws.wav",
@@ -50,6 +52,15 @@ VO_MAP = {
     "Play_vo_Renekton_Laugh3DGeneral": ["vo_laugh_1.wav", "vo_laugh_2.wav"],
     "Play_vo_Renekton_RenektonCleave_cast3D": ["vo_q_roar_1.wav", "vo_q_roar_2.wav"],
     "Play_vo_Renekton_RenektonSliceAndDice_cast3D": ["vo_e_roar_1.wav", "vo_e_roar_2.wav"],
+}
+
+# R 大招 4 句台词 + 1 句经典怒吼，按固定 Wwise 音频 ID 精确映射
+R_VO_EXACT_IDS = {
+    1070228991: "vo_r_pain.wav",
+    1285456261: "vo_r_guts.wav",
+    280473964: "vo_r_world.wav",
+    872004143: "vo_r_none.wav",
+    1229598838: "vo_r_roar.wav",
 }
 
 SFX_MAP = {
@@ -74,7 +85,7 @@ def read_wad_entries(wad_path: Path) -> dict[int, tuple[int, int, int, int]]:
     with wad_path.open("rb") as f:
         hdr = f.read(4)
         if hdr[:2] != b"RW" or hdr[2] != 3:
-            raise ValueError(f"Unsupported WAD format: {wad_path}")
+            raise ValueError(f"不支持的 WAD 格式: {wad_path}")
         f.seek(268)
         (cnt,) = struct.unpack("<I", f.read(4))
         out = {}
@@ -96,12 +107,12 @@ def extract_wad_file(wad_path: Path, entry: tuple[int, int, int, int]) -> bytes:
         return zstandard.ZstdDecompressor().decompress(raw, max_output_size=max(usz, 1024 * 1024))
     if typ == 1:
         return gzip.decompress(raw)
-    raise ValueError(f"Unsupported WAD compression type: {typ}")
+    raise ValueError(f"不支持的压缩类型: {typ}")
 
 
 def parse_r3d2_wpk(data: bytes) -> dict[int, bytes]:
     if data[:4] != b"r3d2":
-        raise ValueError("Not a Riot r3d2 WPK archive")
+        raise ValueError("不是 Riot r3d2 WPK 文件")
     _ver, count = struct.unpack_from("<II", data, 4)
     offsets = struct.unpack_from(f"<{count}I", data, 12)
     wems = {}
@@ -200,6 +211,27 @@ def resolve_event(ev_hash: int, events, children, s2w, actions, type_by_id, vali
     return out
 
 
+def ensure_vgmstream(log: Callable[[str], None] = print) -> Path:
+    exe = TOOLS_DIR / "vgmstream-cli.exe"
+    if exe.exists():
+        return exe
+    TOOLS_DIR.mkdir(parents=True, exist_ok=True)
+    log("正在下载开源音频解码器 vgmstream-cli（GitHub 官方发行版）...")
+    ps_cmd = (
+        f"$rel = Invoke-RestMethod -Uri 'https://api.github.com/repos/vgmstream/vgmstream/releases/latest' -TimeoutSec 20; "
+        f"$a = $rel.assets | Where-Object {{ $_.name -eq 'vgmstream-win64.zip' }} | Select-Object -First 1; "
+        f"if (-not $a) {{ throw '未找到 vgmstream-win64.zip' }}; "
+        f"$z = Join-Path '{TOOLS_DIR}' 'vgmstream.zip'; "
+        f"Invoke-WebRequest -Uri $a.browser_download_url -OutFile $z -UseBasicParsing -TimeoutSec 90; "
+        f"Expand-Archive -Path $z -DestinationPath '{TOOLS_DIR}' -Force; "
+        f"Remove-Item $z -Force"
+    )
+    res = subprocess.run(["powershell", "-NoProfile", "-Command", ps_cmd], capture_output=True, text=True)
+    if res.returncode != 0 or not exe.exists():
+        raise RuntimeError(f"下载 vgmstream-cli 失败：{res.stderr or res.stdout}")
+    return exe
+
+
 def decode_and_norm(vgmstream: Path, wem_bytes: bytes, dst_wav: Path, peak_target: float) -> bool:
     with tempfile.TemporaryDirectory() as td:
         wp = Path(td) / "in.wem"
@@ -225,20 +257,36 @@ def decode_and_norm(vgmstream: Path, wem_bytes: bytes, dst_wav: Path, peak_targe
         return True
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description="Read-only local LoL client Renekton audio extractor")
-    ap.add_argument("--lol-dir", required=True, help="本地英雄联盟安装根目录（含 Game\\DATA\\FINAL\\Champions）")
-    ap.add_argument("--vgmstream", required=True, help="vgmstream-cli.exe 路径")
-    ap.add_argument("--locale", default="zh_CN", help="语音区域，默认 zh_CN")
-    args = ap.parse_args()
+def _download_choose_vo(log: Callable[[str], None] = print) -> bool:
+    dst = AUDIO_OUT / "vo_spawn_1.ogg"
+    url = "https://game.gtimg.cn/images/lol/act/img/vo/choose/58.ogg"
+    try:
+        ps = f"Invoke-WebRequest -Uri '{url}' -OutFile '{dst}' -UseBasicParsing -TimeoutSec 20"
+        r = subprocess.run(["powershell", "-NoProfile", "-Command", ps], capture_output=True)
+        if r.returncode == 0 and dst.exists() and dst.stat().st_size > 1000:
+            log("已获取登场原声 vo_spawn_1.ogg")
+            return True
+    except Exception:
+        pass
+    return False
 
-    vgm = Path(args.vgmstream)
-    champ_dir = Path(args.lol_dir) / "Game" / "DATA" / "FINAL" / "Champions"
-    wad_vo = champ_dir / f"Renekton.{args.locale}.wad.client"
+
+def extract_all(
+    lol_dir: Path,
+    vgmstream_path: Path | None = None,
+    locale: str = "zh_CN",
+    log: Callable[[str], None] = print,
+) -> tuple[int, int]:
+    champ_dir = lol_dir / "Game" / "DATA" / "FINAL" / "Champions"
+    wad_vo = champ_dir / f"Renekton.{locale}.wad.client"
     wad_base = champ_dir / "Renekton.wad.client"
-    AUDIO_OUT.mkdir(parents=True, exist_ok=True)
+    if not wad_vo.exists() or not wad_base.exists():
+        raise FileNotFoundError(f"在 {champ_dir} 中未找到 Renekton.{locale}.wad.client / Renekton.wad.client")
 
-    # 提取 VO
+    AUDIO_OUT.mkdir(parents=True, exist_ok=True)
+    vgm = vgmstream_path if vgmstream_path and vgmstream_path.exists() else ensure_vgmstream(log=log)
+
+    log("正在只读解析本地客户端语音包...")
     vo_entries = read_wad_entries(wad_vo)
     wpk_h = xxhash.xxh64(b"assets/sounds/wwise2016/vo/en_us/characters/renekton/skins/base/renekton_base_vo_audio.wpk", seed=0).intdigest()
     ev_h = xxhash.xxh64(b"assets/sounds/wwise2016/vo/en_us/characters/renekton/skins/base/renekton_base_vo_events.bnk", seed=0).intdigest()
@@ -253,9 +301,22 @@ def main() -> None:
         for wid, dst_name in zip(ids, targets):
             if decode_and_norm(vgm, wems[wid], AUDIO_OUT / dst_name, 0.90):
                 ok_vo += 1
-    print(f"VO extracted: {ok_vo} clips (note: R ult lines vary in hash order; check durations if mapping r_pain/r_guts/r_world/r_none/r_roar)")
 
-    # 提取 SFX
+    # R 大招 5 条精确 ID 提取
+    r_ids = resolve_event(fnv1_32("Play_vo_Renekton_RenektonReignOfTheTyrant_cast3D"), *ev_data, valid)
+    for wid, dst_name in R_VO_EXACT_IDS.items():
+        if wid in wems and decode_and_norm(vgm, wems[wid], AUDIO_OUT / dst_name, 0.90):
+            ok_vo += 1
+    if not (AUDIO_OUT / "vo_r_pain.wav").exists() and r_ids:
+        for wid, dst_name in zip(r_ids, ("vo_r_roar.wav", "vo_r_pain.wav", "vo_r_guts.wav", "vo_r_world.wav", "vo_r_none.wav")):
+            if decode_and_norm(vgm, wems[wid], AUDIO_OUT / dst_name, 0.90):
+                ok_vo += 1
+
+    if _download_choose_vo(log=log):
+        ok_vo += 1
+    log(f"已提取原版中配语音：{ok_vo} 条")
+
+    log("正在只读提取实机技能音效...")
     sfx_entries = read_wad_entries(wad_base)
     s_au_h = xxhash.xxh64(b"assets/sounds/wwise2016/sfx/characters/renekton/skins/base/renekton_base_sfx_audio.bnk", seed=0).intdigest()
     s_ev_h = xxhash.xxh64(b"assets/sounds/wwise2016/sfx/characters/renekton/skins/base/renekton_base_sfx_events.bnk", seed=0).intdigest()
@@ -272,7 +333,26 @@ def main() -> None:
         ids = resolve_event(fnv1_32(ev_name), e1, c1, sw1, a1, t1, s_valid)
         if ids and decode_and_norm(vgm, s_wems[ids[0]], AUDIO_OUT / dst_name, 0.74):
             ok_sfx += 1
-    print(f"SFX extracted: {ok_sfx}/{len(SFX_MAP)}")
+
+    # 补充 2 个轻量程序化交互音效 (拖拽与纸屑爆碎)
+    if not (AUDIO_OUT / "sfx_drag.wav").exists() or not (AUDIO_OUT / "sfx_shred_pop.wav").exists():
+        try:
+            import build_audio
+            build_audio.build_sfx_ui_only() if hasattr(build_audio, "build_sfx_ui_only") else None
+        except Exception:
+            pass
+
+    log(f"已提取实机技能音效：{ok_sfx}/{len(SFX_MAP)} 个")
+    return ok_vo, ok_sfx
+
+
+def main() -> None:
+    ap = argparse.ArgumentParser(description="Read-only local LoL client Renekton audio extractor")
+    ap.add_argument("--lol-dir", required=True, help="本地英雄联盟安装根目录（含 Game\\DATA\\FINAL\\Champions）")
+    ap.add_argument("--vgmstream", default="", help="vgmstream-cli.exe 路径（留空自动下载）")
+    ap.add_argument("--locale", default="zh_CN", help="语音区域，默认 zh_CN")
+    args = ap.parse_args()
+    extract_all(Path(args.lol_dir), Path(args.vgmstream) if args.vgmstream else None, locale=args.locale)
 
 
 if __name__ == "__main__":
